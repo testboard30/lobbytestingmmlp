@@ -28,6 +28,8 @@ app.post("/createRoom", (req, res) => {
 
 
 app.get("/findRoom/:code", (req, res) => {
+    console.log("Looking for room:", req.params.code);
+
     const code = req.params.code;
 
     if (rooms[code])
