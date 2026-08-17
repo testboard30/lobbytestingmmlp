@@ -5,6 +5,9 @@ app.use(express.json());
 
 const rooms = {};
 
+const PLAYFLOW_API = "https://api.computeflow.cloud/api/v3";
+const PLAYFLOW_API_KEY = process.env.PLAYFLOW_API_KEY;
+
 app.get("/", (req, res) => {
     res.send("Lobby server online");
 });
@@ -12,14 +15,36 @@ app.get("/", (req, res) => {
 app.post("/createRoom", async (req, res) => {
     const { code } = req.body;
 
+    if (!code) {
+        return res.status(400).json({
+            success: false,
+            error: "Missing room code"
+        });
+    }
+
+    if (!PLAYFLOW_API_KEY) {
+        console.error("PLAYFLOW_API_KEY is missing.");
+        return res.status(500).json({
+            success: false,
+            error: "Server configuration error"
+        });
+    }
+
+    if (rooms[code]) {
+        return res.status(409).json({
+            success: false,
+            error: "Room already exists"
+        });
+    }
+
     try {
         console.log("Starting PlayFlow server for room:", code);
 
-        const response = await fetch("https://api.computeflow.cloud/api/v3/servers/start", {
+        const response = await fetch(`${PLAYFLOW_API}/servers/start`, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
-                "api-key": process.env.PLAYFLOW_API_KEY
+                "api-key": PLAYFLOW_API_KEY
             },
             body: JSON.stringify({
                 name: "room-" + code,
@@ -28,6 +53,9 @@ app.post("/createRoom", async (req, res) => {
                 version_tag: "default",
                 ttl: 3600,
                 auto_restart: false,
+                custom_data: {
+                    roomCode: code
+                },
                 port_configs: [
                     {
                         name: "game",
@@ -41,60 +69,94 @@ app.post("/createRoom", async (req, res) => {
 
         if (!response.ok) {
             const error = await response.text();
-            console.error("PlayFlow failed:", error);
-            return res.status(500).json({ success: false });
+            console.error("PlayFlow start failed:", response.status, error);
+
+            return res.status(502).json({
+                success: false,
+                error: "Failed to start PlayFlow server"
+            });
         }
 
         const server = await response.json();
 
-        console.log("PlayFlow instance created:", server.instance_id);
+        console.log(
+            "PlayFlow server launching:",
+            server.instance_id,
+            "build:",
+            server.version_tag,
+            "version:",
+            server.version
+        );
 
         rooms[code] = {
             instanceID: server.instance_id,
-            ip: null,
+            ip: "",
             port: 0,
-            ready: false
+            ready: false,
+            failed: false
         };
 
         waitForServer(code, server.instance_id);
 
-        res.json({
+        res.status(202).json({
             success: true,
-            ready: false
+            ready: false,
+            code: code
         });
     }
     catch (error) {
-        console.error("Failed to create room:", error);
-        res.status(500).json({ success: false });
+        console.error("Create room error:", error);
+
+        res.status(500).json({
+            success: false,
+            error: "Internal server error"
+        });
     }
 });
 
 async function waitForServer(code, instanceID) {
     try {
-        while (rooms[code] && !rooms[code].ready) {
+        for (let attempt = 0; attempt < 60; attempt++) {
+            if (!rooms[code]) {
+                return;
+            }
+
             const response = await fetch(
-                "https://api.computeflow.cloud/api/v3/servers/" + instanceID,
+                `${PLAYFLOW_API}/servers/${instanceID}`,
                 {
                     headers: {
-                        "api-key": process.env.PLAYFLOW_API_KEY
+                        "api-key": PLAYFLOW_API_KEY
                     }
                 }
             );
 
             if (!response.ok) {
-                console.error("Failed to check PlayFlow server.");
-                return;
+                const error = await response.text();
+                console.error("PlayFlow status check failed:", response.status, error);
+
+                await sleep(2000);
+                continue;
             }
 
             const server = await response.json();
 
-            console.log("PlayFlow server status:", server.status);
+            console.log(
+                "Room",
+                code,
+                "PlayFlow status:",
+                server.status
+            );
 
             if (server.status === "running") {
-                const network = server.network_ports.find(x => x.protocol === "udp");
+                const network = server.network_ports?.find(port =>
+                    port.protocol === "udp" &&
+                    port.internal_port === 7770
+                );
 
                 if (!network) {
-                    console.error("No UDP port found for PlayFlow server.");
+                    console.error("PlayFlow server is running but UDP 7770 mapping was not found.");
+
+                    rooms[code].failed = true;
                     return;
                 }
 
@@ -112,45 +174,71 @@ async function waitForServer(code, instanceID) {
             }
 
             if (server.status === "stopped") {
-                console.error("PlayFlow server stopped before becoming ready.");
-                delete rooms[code];
+                console.error("PlayFlow server stopped:", code);
+
+                rooms[code].failed = true;
                 return;
             }
 
-            await new Promise(resolve => setTimeout(resolve, 2000));
+            await sleep(2000);
+        }
+
+        console.error("PlayFlow startup timed out:", code);
+
+        if (rooms[code]) {
+            rooms[code].failed = true;
         }
     }
     catch (error) {
-        console.error("Error waiting for PlayFlow server:", error);
+        console.error("PlayFlow polling error:", error);
+
+        if (rooms[code]) {
+            rooms[code].failed = true;
+        }
     }
 }
 
 app.get("/findRoom/:code", (req, res) => {
-    console.log("Looking for room:", req.params.code);
+    const code = req.params.code.toUpperCase();
 
-    const code = req.params.code;
+    console.log("Looking for room:", code);
+
     const room = rooms[code];
 
     if (!room) {
         return res.status(404).json({
-            success: false
+            success: false,
+            error: "Room not found"
+        });
+    }
+
+    if (room.failed) {
+        return res.status(500).json({
+            success: false,
+            error: "PlayFlow server failed to start"
         });
     }
 
     if (!room.ready) {
         return res.status(202).json({
             success: true,
-            ready: false
+            ready: false,
+            code: code
         });
     }
 
     res.json({
         success: true,
         ready: true,
+        code: code,
         ip: room.ip,
         port: room.port
     });
 });
+
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 const port = process.env.PORT || 3000;
 
