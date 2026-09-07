@@ -13,7 +13,7 @@ app.get("/", (req, res) => {
 });
 
 app.post("/createRoom", async (req, res) => {
-    const { code } = req.body;
+    const { code, region } = req.body;
 
     if (!code) {
         return res.status(400).json({
@@ -37,8 +37,15 @@ app.post("/createRoom", async (req, res) => {
         });
     }
 
+    const selectedRegion = region || "us-east";
+
     try {
-        console.log("Starting PlayFlow server for room:", code);
+        console.log(
+            "Starting PlayFlow server for room:",
+            code,
+            "region:",
+            selectedRegion
+        );
 
         const response = await fetch(`${PLAYFLOW_API}/servers/start`, {
             method: "POST",
@@ -48,7 +55,7 @@ app.post("/createRoom", async (req, res) => {
             },
             body: JSON.stringify({
                 name: "room-" + code,
-                region: "us-east",
+                region: selectedRegion,
                 compute_size: "small",
                 version_tag: "default",
                 ttl: 3600,
@@ -69,7 +76,12 @@ app.post("/createRoom", async (req, res) => {
 
         if (!response.ok) {
             const error = await response.text();
-            console.error("PlayFlow start failed:", response.status, error);
+
+            console.error(
+                "PlayFlow start failed:",
+                response.status,
+                error
+            );
 
             return res.status(502).json({
                 success: false,
@@ -82,6 +94,8 @@ app.post("/createRoom", async (req, res) => {
         console.log(
             "PlayFlow server launching:",
             server.instance_id,
+            "region:",
+            selectedRegion,
             "build:",
             server.version_tag,
             "version:",
@@ -92,6 +106,7 @@ app.post("/createRoom", async (req, res) => {
             instanceID: server.instance_id,
             ip: "",
             port: 0,
+            region: selectedRegion,
             ready: false,
             failed: false
         };
@@ -101,7 +116,8 @@ app.post("/createRoom", async (req, res) => {
         res.status(202).json({
             success: true,
             ready: false,
-            code: code
+            code: code,
+            region: selectedRegion
         });
     }
     catch (error) {
@@ -132,7 +148,12 @@ async function waitForServer(code, instanceID) {
 
             if (!response.ok) {
                 const error = await response.text();
-                console.error("PlayFlow status check failed:", response.status, error);
+
+                console.error(
+                    "PlayFlow status check failed:",
+                    response.status,
+                    error
+                );
 
                 await sleep(2000);
                 continue;
@@ -144,7 +165,9 @@ async function waitForServer(code, instanceID) {
                 "Room",
                 code,
                 "PlayFlow status:",
-                server.status
+                server.status,
+                "region:",
+                rooms[code].region
             );
 
             if (server.status === "running") {
@@ -154,7 +177,9 @@ async function waitForServer(code, instanceID) {
                 );
 
                 if (!network) {
-                    console.error("PlayFlow server is running but UDP 7770 mapping was not found.");
+                    console.error(
+                        "PlayFlow server is running but UDP 7770 mapping was not found."
+                    );
 
                     rooms[code].failed = true;
                     return;
@@ -167,14 +192,19 @@ async function waitForServer(code, instanceID) {
                 console.log(
                     "Room ready:",
                     code,
-                    network.host + ":" + network.external_port
+                    network.host + ":" + network.external_port,
+                    "region:",
+                    rooms[code].region
                 );
 
                 return;
             }
 
             if (server.status === "stopped") {
-                console.error("PlayFlow server stopped:", code);
+                console.error(
+                    "PlayFlow server stopped:",
+                    code
+                );
 
                 rooms[code].failed = true;
                 return;
@@ -183,14 +213,20 @@ async function waitForServer(code, instanceID) {
             await sleep(2000);
         }
 
-        console.error("PlayFlow startup timed out:", code);
+        console.error(
+            "PlayFlow startup timed out:",
+            code
+        );
 
         if (rooms[code]) {
             rooms[code].failed = true;
         }
     }
     catch (error) {
-        console.error("PlayFlow polling error:", error);
+        console.error(
+            "PlayFlow polling error:",
+            error
+        );
 
         if (rooms[code]) {
             rooms[code].failed = true;
@@ -223,7 +259,8 @@ app.get("/findRoom/:code", (req, res) => {
         return res.status(202).json({
             success: true,
             ready: false,
-            code: code
+            code: code,
+            region: room.region
         });
     }
 
@@ -232,7 +269,8 @@ app.get("/findRoom/:code", (req, res) => {
         ready: true,
         code: code,
         ip: room.ip,
-        port: room.port
+        port: room.port,
+        region: room.region
     });
 });
 
